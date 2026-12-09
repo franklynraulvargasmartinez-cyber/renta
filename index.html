@@ -1,9 +1,12 @@
+
+Pagos de renta github
+ · HTML
 <!doctype html>
 <html lang="es">
 <head>
 <meta charset="utf-8">
 <title>Pagos de renta</title>
-<meta name="claude:search" content="Página personal para registrar los pagos mensuales de la renta de una vivienda y generar recibos de pago. Tiene un inicio con opciones: estado del mes, registrar pago, historial, datos de la renta y respaldo. Los pagos se guardan en la nube y se ven desde cualquier equipo. Parecido a un libro de recibos de alquiler.">
+<meta name="description" content="Página personal para registrar los pagos mensuales de la renta de una vivienda y generar recibos de pago. Tiene un inicio con opciones: estado del mes, registrar pago, historial, datos de la renta y respaldo. Los pagos se guardan en la nube y se ven desde cualquier equipo. Parecido a un libro de recibos de alquiler.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <style>
 :root{--bg:#F2F5F4;--surface:#FFFFFF;--ink:#14282C;--mute:#5B6E72;--line:#D3DEDB;--ok:#1B6F46;--okbg:#DCF0E5;--warn:#8F5200;--warnbg:#FAEACB;--bad:#A8301B;--badbg:#F9DDD6;--accent:#14535C;--onaccent:#FFFFFF;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
@@ -74,7 +77,7 @@ button.small{padding:6px 10px;font-size:.9rem}
   <div id="view"></div>
   <p class="net" id="net" role="status">Conectando…</p>
 </main>
-
+ 
 <div id="modal" role="dialog" aria-modal="true" aria-label="Recibo de pago">
   <div class="recibo" id="recibo"></div>
   <div class="mact">
@@ -83,15 +86,19 @@ button.small{padding:6px 10px;font-size:.9rem}
   </div>
   <p class="msg" id="recmsg" style="text-align:center;color:#fff" role="status"></p>
 </div>
-
+ 
 <script>
 const MES=['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
-const LSK='pagos-renta-v2';
+/* ===== CONFIGURACIÓN: pega aquí los 2 datos de tu proyecto de Supabase ===== */
+const SUPA_URL='PEGA_AQUI_TU_PROJECT_URL';
+const SUPA_KEY='PEGA_AQUI_TU_ANON_KEY';
+/* ========================================================================== */
+const SESK='pagos-renta-sesion';
 const DEF={inq:'',dueno:'',dir:'',monto:0};
 let S={cfg:Object.assign({},DEF),pagos:[]};
 let db=null, cloud=false, loaded={p:false,c:false};
 let view='home', year=new Date().getFullYear(), filter=null, delId=null, curRec=null;
-
+ 
 const $=id=>document.getElementById(id);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>'RD$ '+Number(n||0).toLocaleString('es-DO',{maximumFractionDigits:2});
@@ -103,54 +110,57 @@ const fdate=d=>{const a=d.split('-');return +a[2]+' de '+MES[+a[1]-1]+' de '+a[0
 const now=new Date();
 const todayStr=now.getFullYear()+'-'+pad(now.getMonth()+1)+'-'+pad(now.getDate());
 const curKey=now.getFullYear()+'-'+pad(now.getMonth()+1);
-
+ 
 const paid=k=>S.pagos.filter(p=>p.mes===k).reduce((a,p)=>a+Number(p.monto),0);
 const stateOf=k=>{const t=paid(k);if(!t)return'no';if(S.cfg.monto&&t<S.cfg.monto)return'parcial';return'si'};
 const nextNo=()=>S.pagos.reduce((m,p)=>Math.max(m,Number(p.no)||0),0)+1;
-
-/* ---------- almacenamiento ---------- */
-function lsLoad(){try{const o=JSON.parse(localStorage.getItem(LSK)||'null');if(o){S.pagos=o.pagos||[];S.cfg=Object.assign({},DEF,o.cfg||{})}}catch(e){}}
-function lsSave(){try{localStorage.setItem(LSK,JSON.stringify({cfg:S.cfg,pagos:S.pagos}))}catch(e){}}
-async function putPago(p){
-  const d=Object.assign({},p);delete d.id;
-  if(cloud){await db.doc('pagos/'+p.id).set(d)}
-  else{S.pagos=S.pagos.filter(x=>x.id!==p.id).concat([p]);lsSave()}
+ 
+/* ---------- almacenamiento (Supabase) ---------- */
+let sess=null;
+const configured=()=>!/PEGA_AQUI/.test(SUPA_URL+SUPA_KEY);
+function loadSess(){try{sess=JSON.parse(localStorage.getItem(SESK)||'null')}catch(e){sess=null}}
+function saveSess(x){sess=x;try{x?localStorage.setItem(SESK,JSON.stringify(x)):localStorage.removeItem(SESK)}catch(e){}}
+async function auth(body,grant){
+  const r=await fetch(SUPA_URL+'/auth/v1/token?grant_type='+grant,{method:'POST',headers:{apikey:SUPA_KEY,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const j=await r.json();
+  if(!r.ok)throw new Error('auth');
+  saveSess({access:j.access_token,refresh:j.refresh_token});
 }
-async function delPago(id){
-  if(cloud){await db.doc('pagos/'+id).delete()}
-  else{S.pagos=S.pagos.filter(x=>x.id!==id);lsSave()}
+async function api(path,opt,retried){
+  opt=opt||{};
+  const r=await fetch(SUPA_URL+'/rest/v1/'+path,{method:opt.method||'GET',headers:Object.assign({apikey:SUPA_KEY,Authorization:'Bearer '+(sess?sess.access:''),'Content-Type':'application/json'},opt.headers||{}),body:opt.body});
+  if(r.status===401&&!retried&&sess&&sess.refresh){
+    try{await auth({refresh_token:sess.refresh},'refresh_token');return api(path,opt,true)}
+    catch(e){saveSess(null);view='login';render();throw new Error('auth')}
+  }
+  if(!r.ok)throw new Error('http '+r.status);
+  const t=await r.text();return t?JSON.parse(t):null;
 }
-async function putCfg(c){
-  if(cloud){await db.doc('config/main').set(c)}
-  else{S.cfg=c;lsSave()}
+async function pull(){
+  const rows=await api('renta?select=id,tipo,data');
+  S.pagos=rows.filter(x=>x.tipo==='pago').map(x=>Object.assign({id:x.id},x.data));
+  const c=rows.find(x=>x.tipo==='config');
+  S.cfg=Object.assign({},DEF,c?c.data:{});
+  loaded.p=loaded.c=true;refresh();
 }
+const UP={Prefer:'resolution=merge-duplicates,return=minimal'};
+async function putPago(p){const d=Object.assign({},p);delete d.id;await api('renta',{method:'POST',headers:UP,body:JSON.stringify({id:p.id,tipo:'pago',data:d})});await pull()}
+async function delPago(id){await api('renta?id=eq.'+encodeURIComponent(id),{method:'DELETE'});await pull()}
+async function putCfg(c){await api('renta',{method:'POST',headers:UP,body:JSON.stringify({id:'config',tipo:'config',data:c})});await pull()}
 function setNet(){
-  const n=$('net');
-  if(cloud){n.className='net';n.textContent='Todo se guarda en la nube y se ve desde cualquier equipo.'}
-  else{n.className='net bad';n.textContent='Sin conexión a la nube: los pagos solo se guardan en este equipo. Abre la página desde tu cuenta de Claude para guardarlos en la nube.'}
+  const n=$('net');n.className='net';
+  n.innerHTML='Guardado en la nube. <button class="small" data-act="logout">Cerrar sesión</button>';
 }
 function refresh(){if(view==='home'||view==='estado'||view==='historial')render()}
-
 async function start(){
-  let ok=false;
-  try{
-    if(window.claude&&window.claude.use){db=await window.claude.use('db');}
-  }catch(e){db=null}
-  if(db){
-    cloud=true;ok=true;
-    try{
-      db.collection('pagos').onSnapshot(snap=>{
-        S.pagos=snap.docs.map(d=>Object.assign({id:d.id},d.data()));loaded.p=true;refresh();
-      },()=>{});
-      db.doc('config/main').onSnapshot(s=>{
-        if(s.exists)S.cfg=Object.assign({},DEF,s.data());loaded.c=true;refresh();
-      },()=>{});
-    }catch(e){cloud=false;ok=false}
-  }
-  if(!ok){lsLoad();loaded.p=loaded.c=true}
-  setNet();render();
+  loadSess();
+  if(!configured()){view='setup';render();$('net').textContent='';return}
+  if(!sess){view='login';render();$('net').textContent='';return}
+  try{await pull();view='home';setNet();render()}
+  catch(e){if(view!=='login'){view='login';render()}$('net').textContent=''}
 }
-
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&sess&&(view==='home'||view==='estado'||view==='historial'))pull().catch(()=>{})});
+ 
 /* ---------- vistas ---------- */
 const OPTS=[
   ['estado','📅','¿Cómo va este mes?','Ver si el mes actual está pagado'],
@@ -160,10 +170,12 @@ const OPTS=[
   ['respaldo','💾','Respaldo','Copiar o restaurar tus datos']
 ];
 const TITLES={estado:'Estado del mes',registrar:'Registrar un pago',historial:'Historial de pagos',datos:'Datos de la renta',respaldo:'Respaldo'};
-
+ 
 function render(){
   const v=$('view');
   $('sub').style.display=view==='home'?'':'none';
+  if(view==='setup'){v.innerHTML='<section><h2>Falta configurar</h2><p class="empty">Abre este archivo y pega la URL y la clave de tu proyecto de Supabase en las dos líneas marcadas como CONFIGURACIÓN.</p></section>';return}
+  if(view==='login'){v.innerHTML='<section><h2>Entrar</h2><label for="l-mail">Correo</label><input id="l-mail" type="email" autocomplete="username"><label for="l-pass">Contraseña</label><input id="l-pass" type="password" autocomplete="current-password"><button class="main" data-act="login">Entrar</button><p class="msg" id="lmsg" style="color:var(--bad)" role="status"></p></section>';return}
   if(view==='home'){
     v.innerHTML='<div class="menu">'+OPTS.map(o=>'<button class="opt" data-act="go" data-v="'+o[0]+'"><span class="ic" aria-hidden="true">'+o[1]+'</span><span><b>'+o[2]+'</b><span class="d">'+o[3]+'</span></span></button>').join('')+'</div>';
     return;
@@ -175,7 +187,7 @@ function render(){
   else if(view==='datos')v.innerHTML=back+datosHTML();
   else if(view==='respaldo')v.innerHTML=back+respaldoHTML();
 }
-
+ 
 function heroHTML(){
   const st=stateOf(curKey),t=paid(curKey);
   const last=S.pagos.filter(p=>p.mes===curKey).sort((a,b)=>b.fecha.localeCompare(a.fecha))[0];
@@ -186,7 +198,7 @@ function heroHTML(){
   return '<section class="hero '+st+'"><p class="big">'+esc(big)+'</p><p>'+sub+'</p></section>'+
     '<button class="main" data-act="go" data-v="registrar">Registrar un pago</button>';
 }
-
+ 
 function formHTML(){
   return '<section><h2>Registrar un pago</h2>'+
   '<div class="row"><div><label for="f-mes">Mes que pagas</label><input id="f-mes" type="month" value="'+curKey+'"></div>'+
@@ -196,7 +208,7 @@ function formHTML(){
   '<label for="f-nota">Nota (opcional)</label><input id="f-nota" type="text" placeholder="Ej.: pagado en efectivo">'+
   '<button class="main" data-act="add">Guardar pago y ver recibo</button><p class="msg" id="addmsg" role="status"></p></section>';
 }
-
+ 
 function histHTML(){
   let g='';
   for(let m=0;m<12;m++){
@@ -218,7 +230,7 @@ function histHTML(){
     '<div class="grid">'+g+'</div><p class="legend">Verde: pagado. Amarillo: pago parcial. Sin color: sin pago registrado. Toca un mes para ver sus pagos.</p></section>'+
     '<section><h2>'+esc(title)+'</h2>'+list+'</section>';
 }
-
+ 
 function datosHTML(){
   const c=S.cfg;
   return '<section><h2>Datos de la renta</h2>'+
@@ -228,14 +240,14 @@ function datosHTML(){
   '<label for="c-monto">Renta mensual (RD$)</label><input id="c-monto" type="number" inputmode="decimal" min="0" step="any" value="'+(c.monto||'')+'">'+
   '<button class="main" data-act="cfg">Guardar datos</button><p class="msg" id="cfgmsg" role="status"></p></section>';
 }
-
+ 
 function respaldoHTML(){
-  return '<section><h2>Respaldo</h2><p class="empty">Tus pagos ya están en la nube. Este respaldo sirve como copia extra, o para pasar los pagos de la página vieja: ábrela en el teléfono donde registraste los pagos, genera el respaldo, cópialo y pégalo aquí.</p>'+
+  return '<section><h2>Respaldo</h2><p class="empty">Tus pagos ya están en la nube (Supabase). Este respaldo sirve como copia extra, o para pasar los pagos de la página vieja: ábrela en el teléfono donde registraste los pagos, genera el respaldo, cópialo y pégalo aquí.</p>'+
   '<label for="bk">Texto de respaldo</label><textarea id="bk" rows="5"></textarea>'+
   '<div class="acts" style="margin-top:10px"><button data-act="bkshow">Generar respaldo</button><button data-act="bkrestore">Restaurar desde el texto</button></div>'+
   '<p class="msg" id="bkmsg" role="status"></p></section>';
 }
-
+ 
 /* ---------- recibo ---------- */
 function recText(p){
   const c=S.cfg;
@@ -264,11 +276,18 @@ function copy(text,el,okMsg){
   const fb=()=>{const t=document.createElement('textarea');t.value=text;document.body.appendChild(t);t.select();try{document.execCommand('copy');done()}catch(e){el.textContent='No se pudo copiar. Selecciona el texto manualmente.'}t.remove()};
   if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(done,fb)}else fb();
 }
-
+ 
 /* ---------- acciones ---------- */
 document.addEventListener('click',async e=>{
   const b=e.target.closest('[data-act]');if(!b)return;
   const a=b.dataset.act;
+  if(a==='login'){
+    const m=$('lmsg');b.disabled=true;
+    try{await auth({email:$('l-mail').value.trim(),password:$('l-pass').value},'password');await pull();view='home';setNet();render()}
+    catch(err){b.disabled=false;m.textContent='Correo o contraseña incorrectos, o no hay conexión.'}
+    return;
+  }
+  if(a==='logout'){saveSess(null);S.pagos=[];S.cfg=Object.assign({},DEF);loaded.p=loaded.c=false;view='login';render();$('net').textContent='';return}
   if(a==='go'){view=b.dataset.v;filter=null;delId=null;render();window.scrollTo(0,0)}
   else if(a==='add'){
     const mes=$('f-mes').value,fecha=$('f-fecha').value,monto=parseFloat($('f-monto').value),m=$('addmsg');
@@ -319,8 +338,7 @@ document.addEventListener('click',async e=>{
   }
 });
 document.addEventListener('keydown',e=>{if(e.key==='Escape')$('modal').classList.remove('open')});
-
-render();
+ 
 start();
 </script>
 </body>
